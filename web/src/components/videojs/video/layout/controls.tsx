@@ -11,6 +11,7 @@ import { TimeSlider } from '@/components/videojs/ui/time-slider'
 import { VolumePopover } from '@/components/videojs/ui/volume-popover'
 import { cn } from '@/lib/resolve-class-name'
 
+import type { SubtitleMenuConfig } from '@/components/videojs/ui/subtitle-submenu'
 import { VideoSettingsMenu, type ChoiceMenu } from '../menus/settings-menu'
 
 export interface DefaultVideoControlsProps {
@@ -19,6 +20,7 @@ export interface DefaultVideoControlsProps {
   qualityValue: string
   onQualityChange: (value: string) => void
   onSettingsOpen?: () => void
+  subtitleMenu?: SubtitleMenuConfig
   subtitleOffsetMenu?: ChoiceMenu
 }
 
@@ -28,6 +30,7 @@ export function DefaultVideoControls({
   qualityValue,
   onQualityChange,
   onSettingsOpen,
+  subtitleMenu,
   subtitleOffsetMenu
 }: DefaultVideoControlsProps) {
   return (
@@ -170,6 +173,7 @@ export function DefaultVideoControls({
               qualityOptions={qualityOptions}
               qualityValue={qualityValue}
               onQualityChange={onQualityChange}
+              subtitleMenu={subtitleMenu}
               subtitleOffsetMenu={subtitleOffsetMenu}
               onOpenChange={open => {
                 if (open) onSettingsOpen?.()

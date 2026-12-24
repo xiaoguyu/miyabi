@@ -604,3 +604,30 @@ func TestUploadTo115DoesNotPersistLocallyWhen115UploadFails(t *testing.T) {
 		t.Fatalf("tracks = %+v, want empty after failed upload", tracks)
 	}
 }
+
+func TestOfferCuesParsesOnlineSubtitleWithoutPersisting(t *testing.T) {
+	f := newSubtitleFixture(t, map[string]string{"/a.srt": simplifiedSRT})
+	cues, err := f.service.OfferCues(t.Context(), f.movieID, offerFor("/a.srt", "srt", "zh-CN"))
+	if err != nil {
+		t.Fatalf("OfferCues error = %v", err)
+	}
+	if len(cues) != 1 || cues[0].StartTime != 1 || cues[0].EndTime != 2 || !strings.Contains(cues[0].Text, "开发") {
+		t.Fatalf("cues = %+v", cues)
+	}
+	tracks, err := f.service.List(t.Context(), f.movieID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tracks) != 0 {
+		t.Fatalf("OfferCues unexpectedly persisted tracks: %+v", tracks)
+	}
+	if _, err := os.Stat(filepath.Join(f.dataDir, strconv.Itoa(f.movieID))); !os.IsNotExist(err) {
+		t.Fatalf("OfferCues unexpectedly created subtitle directory: %v", err)
+	}
+	if _, err := f.service.OfferCues(t.Context(), f.movieID+999, offerFor("/a.srt", "srt", "zh-CN")); domain.KindOf(err) != domain.KindNotFound {
+		t.Fatalf("unknown movie err = %v, want KindNotFound", err)
+	}
+	if _, err := f.service.OfferCues(t.Context(), f.movieID, offerFor("/a.srt", "txt", "zh-CN")); domain.KindOf(err) != domain.KindInvalid {
+		t.Fatalf("invalid format err = %v, want KindInvalid", err)
+	}
+}

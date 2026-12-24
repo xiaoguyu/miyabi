@@ -7,6 +7,10 @@ import { CaptionsSubmenu } from '@/components/videojs/ui/captions-submenu'
 import { ChoiceSubmenu, type Choice } from '@/components/videojs/ui/choice-submenu'
 import { PlaybackRateSubmenu } from '@/components/videojs/ui/playback-rate-submenu'
 import { SettingsMenu } from '@/components/videojs/ui/settings-menu'
+import {
+  SubtitleSubmenu,
+  type SubtitleMenuConfig
+} from '@/components/videojs/ui/subtitle-submenu'
 
 /** Choices of an app-defined settings submenu. */
 export type ChoiceMenu = {
@@ -22,6 +26,8 @@ export type VideoSettingsMenuProps = Omit<
   qualityOptions: Choice[]
   qualityValue: string
   onQualityChange: (value: string) => void
+  /** Replaces the built-in captions submenu when online subtitle selection is enabled. */
+  subtitleMenu?: SubtitleMenuConfig
   /** Shown only when the media has subtitles to shift. */
   subtitleOffsetMenu?: ChoiceMenu
 }
@@ -30,6 +36,7 @@ export function VideoSettingsMenu({
   qualityOptions,
   qualityValue,
   onQualityChange,
+  subtitleMenu,
   subtitleOffsetMenu,
   ...props
 }: VideoSettingsMenuProps) {
@@ -45,7 +52,7 @@ export function VideoSettingsMenu({
       />
       <AudioTrackMenu />
       <PlaybackRateSubmenu />
-      <CaptionsSubmenu />
+      {subtitleMenu ? <SubtitleSubmenu {...subtitleMenu} /> : <CaptionsSubmenu />}
       {subtitleOffsetMenu ? (
         <ChoiceSubmenu
           title="字幕偏移"

@@ -24,6 +24,7 @@ export interface VideoSkinProps extends Omit<
   qualityValue: string
   onQualityChange: (value: string) => void
   onSettingsOpen?: () => void
+  subtitleMenu?: NonNullable<ComponentProps<typeof DefaultVideoControls>>['subtitleMenu']
   subtitleOffsetMenu?: NonNullable<
     ComponentProps<typeof DefaultVideoControls>
   >['subtitleOffsetMenu']
@@ -44,6 +45,7 @@ export function VideoSkin({
   qualityValue,
   onQualityChange,
   onSettingsOpen,
+  subtitleMenu,
   subtitleOffsetMenu,
   movieId,
   movieName,
@@ -69,6 +71,7 @@ export function VideoSkin({
         qualityValue={qualityValue}
         onQualityChange={onQualityChange}
         onSettingsOpen={onSettingsOpen}
+        subtitleMenu={subtitleMenu}
         subtitleOffsetMenu={subtitleOffsetMenu}
       />
 
