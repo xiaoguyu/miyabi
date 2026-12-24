@@ -19,7 +19,16 @@ import { refreshCardBadges } from '@/api/history'
 import { movieLabels } from '@/api/metadata'
 import { usePlayQualities } from '@/api/play'
 import type { Playback, PlaybackResume } from '@/api/play'
-import { useMovieSubtitles } from '@/api/subtitles'
+import {
+  subtitleKeys,
+  useMovieSubtitles,
+  useOfferSubtitleCues,
+  useSaveSubtitle,
+  useSubtitleSearch,
+  useUploadSubtitleTo115,
+  type SubtitleOffer,
+  type SubtitleTrack
+} from '@/api/subtitles'
 import { InlineError } from '@/components/error-state'
 import { LibraryMovieBadges } from '@/components/movie/movie-badges'
 import { MovieStats } from '@/components/movie/movie-stats'
@@ -27,8 +36,21 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import type {
+  SubtitleMenuAction,
+  SubtitleMenuConfig
+} from '@/components/videojs/ui/subtitle-submenu'
 import { VideoSkin } from '@/components/videojs/video/skin'
-import { PlayerSubtitles, subtitleOffsetOptions } from '@/features/library/player-subtitles'
+import {
+  offerLabels,
+  offerSelectionKey,
+  PlayerSubtitles,
+  SUBTITLES_OFF,
+  subtitleOffsetOptions,
+  trackLabels,
+  trackSelectionKey,
+  type OnlineSubtitleTrack
+} from '@/features/library/player-subtitles'
 import {
   externalPlayerName,
   externalPlayerPlayLabel,
@@ -88,12 +110,247 @@ export function LibraryPlayerBody({
   const pendingSeekRef = useRef<PendingSeek | null>(null)
 
   // Subtitle preferences are per movie, so they apply whichever file resumes.
+  // Online subtitles are never auto-fetched or auto-selected on open.
+  const queryClient = useQueryClient()
   const subtitles = useMovieSubtitles(movieId, true)
+  const [onlineSearchEnabled, setOnlineSearchEnabled] = useState(false)
+  const subtitleSearch = useSubtitleSearch(movieId, onlineSearchEnabled)
+  const saveSubtitle = useSaveSubtitle(movieId)
+  const uploadSubtitle = useUploadSubtitleTo115(movieId)
   const savedSettings = playback.data?.resume?.settings
-  const [subtitleChoice, setSubtitleChoice] = useState<string | undefined>()
+  const [manualSubtitleKey, setManualSubtitleKey] = useState<string | null>(null)
+  // Kept mounted even when toggled off via the captions button, so one click
+  // restores the temporary online subtitle instead of unloading it.
+  const [activeOffer, setActiveOffer] = useState<SubtitleOffer | null>(null)
   const [offsetChoice, setOffsetChoice] = useState<number | null>(null)
   const subtitleOffset = offsetChoice ?? savedSettings?.subtitle_offset ?? 0
-  const subtitleTracks = subtitles.data ?? []
+  const subtitleTracks = useMemo(() => subtitles.data ?? [], [subtitles.data])
+  const downloadedUrls = useMemo(
+    () => new Set(subtitleTracks.map(track => track.source_url).filter(Boolean)),
+    [subtitleTracks]
+  )
+  const onlineOffers = useMemo(
+    () => (subtitleSearch.data ?? []).filter(offer => !downloadedUrls.has(offer.url)),
+    [subtitleSearch.data, downloadedUrls]
+  )
+  const savedSubtitleKey = useMemo(() => {
+    if (subtitleTracks.length === 0) return SUBTITLES_OFF
+    const saved = savedSettings?.subtitle
+    if (saved === SUBTITLES_OFF) return SUBTITLES_OFF
+    const target = subtitleTracks.find(track => String(track.id) === saved) ?? subtitleTracks[0]
+    return target ? trackSelectionKey(target.id) : SUBTITLES_OFF
+  }, [subtitleTracks, savedSettings?.subtitle])
+  const effectiveSubtitleKey = manualSubtitleKey ?? savedSubtitleKey
+  const selectedOffer = useMemo(() => {
+    if (!effectiveSubtitleKey.startsWith('offer:')) return null
+    const url = effectiveSubtitleKey.slice('offer:'.length)
+    if (activeOffer?.url === url) return activeOffer
+    return (
+      onlineOffers.find(offer => offer.url === url) ??
+      subtitleSearch.data?.find(offer => offer.url === url) ??
+      null
+    )
+  }, [effectiveSubtitleKey, activeOffer, onlineOffers, subtitleSearch.data])
+  const offerCues = useOfferSubtitleCues(movieId, activeOffer)
+  useEffect(() => {
+    if (!offerCues.isError || !selectedOffer || activeOffer?.url !== selectedOffer.url) return
+    toast.error('在线字幕加载失败', {
+      id: `online-subtitle-error-${movieId}-${selectedOffer.url}`,
+      description: describeApiError(offerCues.error)
+    })
+  }, [movieId, offerCues.isError, offerCues.error, selectedOffer, activeOffer])
+
+  const localSubtitleOptions = useMemo(() => {
+    const labels = trackLabels(subtitleTracks)
+    return subtitleTracks.map((track, index) => ({
+      value: trackSelectionKey(track.id),
+      label: labels[index] ?? track.name
+    }))
+  }, [subtitleTracks])
+
+  const onlineSubtitleOptions = useMemo(() => {
+    const labels = offerLabels(onlineOffers)
+    return onlineOffers.map((offer, index) => ({
+      value: offerSelectionKey(offer.url),
+      label: labels[index] ?? offer.name,
+      badge: offer.format.toUpperCase()
+    }))
+  }, [onlineOffers])
+
+  const onlineTrack = useMemo<OnlineSubtitleTrack | null>(() => {
+    if (!activeOffer || !offerCues.data) return null
+    const key = offerSelectionKey(activeOffer.url)
+    const option = onlineSubtitleOptions.find(item => item.value === key)
+    return {
+      key,
+      label: option?.label ?? activeOffer.name,
+      language: activeOffer.language,
+      cues: offerCues.data
+    }
+  }, [activeOffer, offerCues.data, onlineSubtitleOptions])
+
+  // Only persist explicit saved-track picks or disabling a saved track;
+  // toggling a temporary online subtitle does not overwrite saved preferences.
+  const subtitleChoice = useMemo(() => {
+    if (manualSubtitleKey === null) return undefined
+    if (manualSubtitleKey.startsWith('track:')) {
+      return manualSubtitleKey.slice('track:'.length)
+    }
+    if (manualSubtitleKey === SUBTITLES_OFF && activeOffer === null) {
+      return SUBTITLES_OFF
+    }
+    return undefined
+  }, [manualSubtitleKey, activeOffer])
+
+  const is115Source =
+    detail.data?.source === '115' || Boolean(detail.data?.file_sources?.includes('115'))
+  const subtitleActionBusy = saveSubtitle.isPending || uploadSubtitle.isPending
+
+  const subtitleMenu = useMemo<SubtitleMenuConfig>(() => {
+    const promoteSavedTrack = (savedTrack: SubtitleTrack) => {
+      if (offerCues.data) {
+        queryClient.setQueryData(subtitleKeys.cues(movieId, savedTrack.id), offerCues.data)
+      }
+      queryClient.setQueryData<SubtitleTrack[]>(subtitleKeys.tracks(movieId), previous => {
+        const list = previous ?? []
+        const exists = list.some(item => item.id === savedTrack.id)
+        return exists
+          ? list.map(item => (item.id === savedTrack.id ? savedTrack : item))
+          : [...list, savedTrack]
+      })
+      setActiveOffer(null)
+      setManualSubtitleKey(trackSelectionKey(savedTrack.id))
+    }
+
+    const handleSubtitleValueChange = (value: string) => {
+      if (value.startsWith('offer:')) {
+        const url = value.slice('offer:'.length)
+        const offer =
+          onlineOffers.find(item => item.url === url) ??
+          subtitleSearch.data?.find(item => item.url === url) ??
+          null
+        if (offer) {
+          if (activeOffer?.url === offer.url && offerCues.isError) {
+            void offerCues.refetch()
+          } else {
+            setActiveOffer(offer)
+          }
+        }
+        setManualSubtitleKey(value)
+        return
+      }
+      if (value.startsWith('track:')) {
+        setActiveOffer(null)
+      }
+      setManualSubtitleKey(value)
+    }
+
+    const onlineStatus: SubtitleMenuConfig['onlineStatus'] = !onlineSearchEnabled
+      ? 'idle'
+      : subtitleSearch.isPending
+        ? 'loading'
+        : subtitleSearch.isError
+          ? 'error'
+          : onlineSubtitleOptions.length === 0
+            ? 'empty'
+            : 'ready'
+
+    const selectedOptionLabel =
+      localSubtitleOptions.find(opt => opt.value === effectiveSubtitleKey)?.label ??
+      onlineSubtitleOptions.find(opt => opt.value === effectiveSubtitleKey)?.label
+    const selectedOfferFetching =
+      selectedOffer !== null && activeOffer?.url === selectedOffer.url && offerCues.isPending
+    const selectedOfferFailed =
+      selectedOffer !== null && activeOffer?.url === selectedOffer.url && offerCues.isError
+    const selectedOfferReady =
+      selectedOffer !== null && activeOffer?.url === selectedOffer.url && Boolean(offerCues.data)
+    const valueLabel =
+      effectiveSubtitleKey === SUBTITLES_OFF
+        ? '关闭'
+        : selectedOfferFetching
+          ? '加载中…'
+          : selectedOfferFailed
+            ? '加载失败'
+            : (selectedOptionLabel ?? '关闭')
+
+    const actions: SubtitleMenuAction[] = []
+    if (selectedOfferFailed) {
+      actions.push({
+        id: 'retry-offer',
+        label: '重新加载当前字幕',
+        keepOpen: true,
+        onClick: () => void offerCues.refetch()
+      })
+    } else if (selectedOfferReady && selectedOffer && !downloadedUrls.has(selectedOffer.url)) {
+      actions.push({
+        id: 'save-local',
+        label: saveSubtitle.isPending ? '正在保存到本地…' : '保存当前字幕到本地',
+        disabled: subtitleActionBusy,
+        keepOpen: true,
+        onClick: () => {
+          saveSubtitle.mutate(selectedOffer, {
+            onSuccess: track => {
+              promoteSavedTrack(track)
+              toast.success(`已保存字幕「${track.name}」`)
+            }
+          })
+        }
+      })
+      if (is115Source) {
+        actions.push({
+          id: 'upload-115',
+          label: uploadSubtitle.isPending ? '正在上传到 115…' : '上传当前字幕到 115',
+          disabled: subtitleActionBusy,
+          keepOpen: true,
+          onClick: () => {
+            uploadSubtitle.mutate(selectedOffer, {
+              onSuccess: result => {
+                promoteSavedTrack(result.track)
+                toast.success(
+                  result.created_folder
+                    ? `已创建同名文件夹并移动视频，字幕「${result.file_name}」已上传至 115`
+                    : result.moved_video
+                      ? `已移入同名文件夹，字幕「${result.file_name}」已上传至 115`
+                      : `字幕「${result.file_name}」已上传至 115`
+                )
+              }
+            })
+          }
+        })
+      }
+    }
+
+    return {
+      value: effectiveSubtitleKey,
+      valueLabel,
+      onValueChange: handleSubtitleValueChange,
+      localOptions: localSubtitleOptions,
+      onlineOptions: onlineSubtitleOptions,
+      onlineStatus,
+      onRetryOnline: () => void subtitleSearch.refetch(),
+      actions,
+      onOpenChange: open => {
+        if (open) setOnlineSearchEnabled(true)
+      }
+    }
+  }, [
+    queryClient,
+    movieId,
+    onlineSearchEnabled,
+    onlineOffers,
+    subtitleSearch,
+    onlineSubtitleOptions,
+    localSubtitleOptions,
+    effectiveSubtitleKey,
+    selectedOffer,
+    activeOffer,
+    offerCues,
+    downloadedUrls,
+    saveSubtitle,
+    uploadSubtitle,
+    subtitleActionBusy,
+    is115Source
+  ])
 
   const directSource = playback.data?.sources?.find(item => item.type === 'video/mp4')
   const originalSource = directSource ?? playback.data?.sources?.[0]
@@ -201,9 +458,13 @@ export function LibraryPlayerBody({
                 onQualityChange={handleQualityChange}
                 movieId={movieId}
                 movieName={detail.data?.code}
-                onSettingsOpen={() => setQualitiesRequested(true)}
+                onSettingsOpen={() => {
+                  setQualitiesRequested(true)
+                  setOnlineSearchEnabled(true)
+                }}
+                subtitleMenu={subtitleMenu}
                 subtitleOffsetMenu={
-                  subtitleTracks.length > 0
+                  subtitleTracks.length > 0 || onlineTrack !== null
                     ? {
                         options: subtitleOffsetOptions,
                         value: String(subtitleOffset),
@@ -226,13 +487,15 @@ export function LibraryPlayerBody({
                   <Video src={source.src} playsInline autoPlay />
                 )}
               </VideoSkin>
-              {subtitleTracks.length > 0 ? (
+              {subtitleTracks.length > 0 || onlineTrack !== null ? (
                 <PlayerSubtitles
                   movieID={movieId}
+                  sourceKey={qualityValue}
                   tracks={subtitleTracks}
+                  onlineTrack={onlineTrack}
                   offset={subtitleOffset}
-                  savedChoice={savedSettings?.subtitle}
-                  onChoiceChange={setSubtitleChoice}
+                  selectedKey={effectiveSubtitleKey}
+                  onSelectedKeyChange={setManualSubtitleKey}
                 />
               ) : null}
               <PlaybackSync

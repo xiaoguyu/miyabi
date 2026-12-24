@@ -13,6 +13,7 @@ type SubtitleManager interface {
 	List(ctx context.Context, movieID int) ([]subtitle.Track, error)
 	Search(ctx context.Context, movieID int) ([]subtitle.Offer, error)
 	Preview(ctx context.Context, movieID int, offer subtitle.Offer) (subtitle.Preview, error)
+	OfferCues(ctx context.Context, movieID int, offer subtitle.Offer) ([]subtitle.TimedCue, error)
 	Save(ctx context.Context, movieID int, offer subtitle.Offer) (subtitle.Track, error)
 	UploadTo115(ctx context.Context, movieID int, offer subtitle.Offer) (subtitle.UploadResult, error)
 	Delete(ctx context.Context, movieID, trackID int) error
@@ -78,6 +79,21 @@ func subtitlePreviewHandler(subtitles SubtitleManager) gin.HandlerFunc {
 		}
 		preview, err := subtitles.Preview(c.Request.Context(), uri.ID, input.offer())
 		respond(c, preview, err)
+	}
+}
+
+func subtitleOfferCuesHandler(subtitles SubtitleManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uri, ok := bindURI[subtitleMovieURI](c)
+		if !ok {
+			return
+		}
+		input, ok := bindJSON[subtitleOfferInput](c)
+		if !ok {
+			return
+		}
+		cues, err := subtitles.OfferCues(c.Request.Context(), uri.ID, input.offer())
+		respond(c, cues, err)
 	}
 }
 

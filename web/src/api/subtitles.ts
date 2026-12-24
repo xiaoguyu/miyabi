@@ -105,6 +105,16 @@ export function usePreviewSubtitle(movieID: number, offer: SubtitleOffer | null)
   })
 }
 
+export function useOfferSubtitleCues(movieID: number, offer: SubtitleOffer | null) {
+  return useQuery({
+    queryKey: subtitleKeys.offerCues(movieID, offer?.url),
+    queryFn: ({ signal }) =>
+      apiPost<SubtitlePlayerCue[]>(`${base(movieID)}/offer-cues`, offer, { signal }),
+    enabled: offer !== null,
+    staleTime: 10 * 60_000
+  })
+}
+
 export function useSaveSubtitle(movieID: number) {
   const queryClient = useQueryClient()
   return useMutation({

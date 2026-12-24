@@ -192,6 +192,23 @@ func (s *Service) Preview(ctx context.Context, movieID int, offer Offer) (Previe
 	return preview, nil
 }
 
+// OfferCues downloads an online subtitle offer and parses it into player cues
+// without saving it to disk or the database.
+func (s *Service) OfferCues(ctx context.Context, movieID int, offer Offer) ([]TimedCue, error) {
+	exists, err := s.db.Movie.Query().Where(movie.IDEQ(movieID)).Exist(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, domain.E(domain.KindNotFound, "影片不存在", nil)
+	}
+	body, _, err := s.download(ctx, offer)
+	if err != nil {
+		return nil, err
+	}
+	return parseCues(string(bytes.TrimPrefix(body, utf8BOM)), offer.Format), nil
+}
+
 // Save downloads an offer into the data directory and exports a copy. A movie
 // keeps one track per language, cut and format, matching Emby's file naming.
 func (s *Service) Save(ctx context.Context, movieID int, offer Offer) (Track, error) {

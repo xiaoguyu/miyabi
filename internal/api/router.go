@@ -157,6 +157,7 @@ func NewRouter(deps Dependencies) *gin.Engine {
 	subtitlesAPI.GET("", subtitleListHandler(deps.Subtitles))
 	subtitlesAPI.GET("/search", subtitleSearchHandler(deps.Subtitles))
 	subtitlesAPI.POST("/preview", subtitlePreviewHandler(deps.Subtitles))
+	subtitlesAPI.POST("/offer-cues", subtitleOfferCuesHandler(deps.Subtitles))
 	subtitlesAPI.POST("", subtitleSaveHandler(deps.Subtitles))
 	subtitlesAPI.POST("/upload-115", subtitleUpload115Handler(deps.Subtitles))
 	subtitlesAPI.DELETE("/:subtitleID", subtitleDeleteHandler(deps.Subtitles))

@@ -125,6 +125,7 @@ export const subtitleKeys = {
   tracks: (movieID: number) => ['subtitles', movieID, 'tracks'] as const,
   search: (movieID: number) => ['subtitles', movieID, 'search'] as const,
   preview: (movieID: number, url?: string) => ['subtitles', movieID, 'preview', url] as const,
+  offerCues: (movieID: number, url?: string) => ['subtitles', movieID, 'offer-cues', url] as const,
   cues: (movieID: number, trackID: number) => ['subtitles', movieID, 'cues', trackID] as const
 }
 
