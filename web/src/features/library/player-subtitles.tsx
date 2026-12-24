@@ -1,9 +1,7 @@
-import { useQueries, type UseQueryResult } from '@tanstack/react-query'
 import { usePlayer } from '@videojs/react/video'
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef } from 'react'
 
 import {
-  subtitleCuesQuery,
   subtitleLanguageLabel,
   subtitleVersionLabels,
   type SubtitleOffer,
@@ -22,7 +20,7 @@ export function offerSelectionKey(url: string) {
   return `offer:${url}`
 }
 
-export type OnlineSubtitleTrack = {
+export type ActiveSubtitleTrack = {
   key: string
   label: string
   language: string
@@ -85,149 +83,150 @@ function shift(cues: SubtitlePlayerCue[], offset: number) {
     .filter(cue => cue.endTime > cue.startTime)
 }
 
-const combineCues = (results: UseQueryResult<SubtitlePlayerCue[]>[]) => ({
-  settled: results.every(result => !result.isPending),
-  data: results.map(result => result.data)
-})
+export type SubtitlePlayerAdapter = {
+  addTextTrack: (init: {
+    kind: 'subtitles'
+    label: string
+    language: string
+    cues: SubtitlePlayerCue[]
+  }) => { id: string; remove: () => void }
+  selectSubtitlesTrack: (id: string | null) => void
+}
+
+export function mountSubtitleTrack(
+  player: SubtitlePlayerAdapter,
+  track: ActiveSubtitleTrack,
+  offset: number,
+  visible: boolean
+) {
+  const handle = player.addTextTrack({
+    kind: 'subtitles',
+    label: track.label,
+    language: track.language,
+    cues: shift(track.cues, offset)
+  })
+  if (visible) {
+    player.selectSubtitlesTrack(handle.id)
+  }
+  return {
+    id: handle.id,
+    unmount() {
+      try {
+        handle.remove()
+      } catch {
+        // The player may already be torn down when the dialog closes.
+      }
+    }
+  }
+}
 
 /**
- * Adds a movie's saved subtitle tracks and optional on-demand online subtitle
- * track to the player, keeping selection synchronized with both the settings
- * submenu and the built-in captions button.
+ * Mounts at most one subtitle track on the player at a time. Switching to a
+ * different track unmounts the previous `<track>` element via `handle.remove()`
+ * and mounts a fresh one, avoiding Chromium's disabled-track pending-cue stall.
+ * Toggling visibility on the same track keeps the track mounted so the built-in
+ * captions button can re-enable it in one click.
  */
 export function PlayerSubtitles({
-  movieID,
   sourceKey,
-  tracks,
-  onlineTrack,
+  track,
+  visible,
   offset,
-  selectedKey,
-  onSelectedKeyChange
+  onVisibleChange
 }: {
-  movieID: number
   sourceKey: string
-  tracks: SubtitleTrack[]
-  onlineTrack: OnlineSubtitleTrack | null
+  track: ActiveSubtitleTrack | null
+  visible: boolean
   offset: number
-  selectedKey: string
-  onSelectedKeyChange: (key: string) => void
+  onVisibleChange: (visible: boolean) => void
 }) {
   const player = usePlayer()
-  const cues = useQueries({
-    queries: tracks.map(track => subtitleCuesQuery(movieID, track.id)),
-    combine: combineCues
-  })
-  const selectedKeyRef = useRef(selectedKey)
-  // Player track id → selection key, and its inverse for fast switching.
-  const addedRef = useRef(new Map<string, string>())
-  const keyToHandleRef = useRef(new Map<string, string>())
-  // Last track handle id sent to selectSubtitlesTrack, to skip redundant calls.
-  const lastAppliedRef = useRef<string | null | undefined>(undefined)
-  // The track just selected; the store marks it showing only after the media's
-  // asynchronous change event, so intermediate states must not overwrite state.
-  const pendingRef = useRef<string | undefined>(undefined)
+  const notifyVisibleChange = useEffectEvent(onVisibleChange)
+  const visibleRef = useRef(visible)
+  const handleIDRef = useRef<string | null>(null)
+  const lastAppliedVisibleRef = useRef<boolean | null>(null)
+  // Expected `showing` track id after calling `selectSubtitlesTrack`, so stale
+  // asynchronous `change` events cannot bounce the selection back.
+  const pendingShowingRef = useRef<string | null | undefined>(undefined)
   // Selecting a track needs the store attached to the media, which happens a
   // commit after mount; a known duration means the media is attached.
   const attached = usePlayer(state => Number.isFinite(state.duration) && state.duration > 0)
-
-  useEffect(() => {
-    selectedKeyRef.current = selectedKey
-  }, [selectedKey])
-
-  useEffect(() => {
-    if (!attached) return
-    if (tracks.length > 0 && !cues.settled) return
-    const labels = trackLabels(tracks)
-    const added: { handle: { id: string; remove(): void }; key: string }[] = []
-    tracks.forEach((track, index) => {
-      const data = cues.data[index]
-      if (!data) return
-      const handle = player.addTextTrack({
-        kind: 'subtitles',
-        label: labels[index],
-        language: track.language,
-        cues: shift(data, offset)
-      })
-      added.push({ handle, key: trackSelectionKey(track.id) })
-    })
-    if (onlineTrack) {
-      const handle = player.addTextTrack({
-        kind: 'subtitles',
-        label: onlineTrack.label,
-        language: onlineTrack.language,
-        cues: shift(onlineTrack.cues, offset)
-      })
-      added.push({ handle, key: onlineTrack.key })
-    }
-    addedRef.current = new Map(added.map(({ handle, key }) => [handle.id, key]))
-    keyToHandleRef.current = new Map(added.map(({ handle, key }) => [key, handle.id]))
-    const currentKey = selectedKeyRef.current
-    const targetID =
-      currentKey === SUBTITLES_OFF ? undefined : keyToHandleRef.current.get(currentKey)
-    const nextHandle = targetID ?? null
-    player.selectSubtitlesTrack(nextHandle)
-    lastAppliedRef.current = nextHandle
-    pendingRef.current = targetID
-    return () => {
-      addedRef.current = new Map()
-      keyToHandleRef.current = new Map()
-      lastAppliedRef.current = undefined
-      pendingRef.current = undefined
-      for (const { handle } of added) {
-        try {
-          handle.remove()
-        } catch {
-          // The player may already be torn down when the dialog closes.
-        }
-      }
-    }
-  }, [player, sourceKey, tracks, cues.data, cues.settled, onlineTrack, offset, attached])
-
-  // Switch between already-mounted tracks without tearing down TextTracks.
-  useEffect(() => {
-    if (!attached) return
-    if (addedRef.current.size === 0) return
-    const targetID =
-      selectedKey === SUBTITLES_OFF ? undefined : keyToHandleRef.current.get(selectedKey)
-    const nextHandle = targetID ?? null
-    if (lastAppliedRef.current === nextHandle) return
-    player.selectSubtitlesTrack(nextHandle)
-    lastAppliedRef.current = nextHandle
-    pendingRef.current = targetID
-  }, [player, selectedKey, attached])
-
   const showing = usePlayer(
     state =>
       state.textTrackList.find(
-        track =>
-          (track.kind === 'subtitles' || track.kind === 'captions') && track.mode === 'showing'
+        item => (item.kind === 'subtitles' || item.kind === 'captions') && item.mode === 'showing'
       )?.id ?? null
   )
+  const showingRef = useRef(showing)
 
   useEffect(() => {
-    if (addedRef.current.size === 0) return
-    if (pendingRef.current) {
-      if (showing !== pendingRef.current) return
-      pendingRef.current = undefined
+    visibleRef.current = visible
+  }, [visible])
+
+  useEffect(() => {
+    showingRef.current = showing
+  }, [showing])
+
+  const trackKey = track?.key ?? null
+  const trackLabel = track?.label ?? ''
+  const trackLanguage = track?.language ?? ''
+  const trackCues = track?.cues ?? null
+
+  // Unload the previous track and load a fresh one whenever the active track,
+  // its cues, the time offset, or the underlying media source changes.
+  useEffect(() => {
+    if (!attached || !trackKey || !trackCues) return
+    const mounted = mountSubtitleTrack(
+      player,
+      { key: trackKey, label: trackLabel, language: trackLanguage, cues: trackCues },
+      offset,
+      visibleRef.current
+    )
+    handleIDRef.current = mounted.id
+    if (visibleRef.current) {
+      lastAppliedVisibleRef.current = true
+      pendingShowingRef.current = showingRef.current === mounted.id ? undefined : mounted.id
+    } else {
+      // Leave the newly created hidden track alone so @videojs/media can settle
+      // and write its cues before transitioning to disabled on its own.
+      lastAppliedVisibleRef.current = false
+      pendingShowingRef.current = undefined
     }
-    const showingKey = showing ? addedRef.current.get(showing) : undefined
+    return () => {
+      handleIDRef.current = null
+      lastAppliedVisibleRef.current = null
+      pendingShowingRef.current = undefined
+      mounted.unmount()
+    }
+  }, [player, sourceKey, trackKey, trackLabel, trackLanguage, trackCues, offset, attached])
+
+  // Show or hide the currently mounted track without tearing it down.
+  useEffect(() => {
+    if (!attached) return
+    const id = handleIDRef.current
+    if (!id) return
+    if (lastAppliedVisibleRef.current === visible) return
+    const target = visible ? id : null
+    player.selectSubtitlesTrack(target)
+    lastAppliedVisibleRef.current = visible
+    pendingShowingRef.current = showingRef.current === target ? undefined : target
+  }, [player, visible, attached])
+
+  useEffect(() => {
+    const id = handleIDRef.current
+    if (!id) return
+    if (pendingShowingRef.current !== undefined) {
+      if (showing !== pendingShowingRef.current) return
+      pendingShowingRef.current = undefined
+    }
     // Ignore tracks this component did not add, such as ones the media carries.
-    if (showing && showingKey === undefined) return
-    lastAppliedRef.current = showing
-    const nextKey = showingKey ?? SUBTITLES_OFF
-    // While an on-demand online subtitle is still fetching, the player shows
-    // nothing; do not treat that transient state as an explicit "off".
-    if (
-      nextKey === SUBTITLES_OFF &&
-      selectedKeyRef.current !== SUBTITLES_OFF &&
-      !keyToHandleRef.current.has(selectedKeyRef.current)
-    ) {
-      return
-    }
-    if (nextKey === selectedKeyRef.current) return
-    selectedKeyRef.current = nextKey
-    onSelectedKeyChange(nextKey)
-  }, [showing, onSelectedKeyChange])
+    if (showing !== null && showing !== id) return
+    const nextVisible = showing === id
+    lastAppliedVisibleRef.current = nextVisible
+    if (nextVisible === visibleRef.current) return
+    visibleRef.current = nextVisible
+    notifyVisibleChange(nextVisible)
+  }, [showing])
 
   return null
 }
