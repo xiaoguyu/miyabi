@@ -1,13 +1,16 @@
-import { DownloadIcon, EyeIcon, EyeOffIcon, Trash2Icon } from 'lucide-react'
+import { DownloadIcon, EyeIcon, EyeOffIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useState, type PropsWithChildren } from 'react'
+import { toast } from 'sonner'
 
 import { describeApiError } from '@/api/client'
+import { useLibraryMovie } from '@/api/library'
 import {
   useDeleteSubtitle,
   useMovieSubtitles,
   usePreviewSubtitle,
   useSaveSubtitle,
   useSubtitleSearch,
+  useUploadSubtitleTo115,
   subtitleLanguageLabel,
   subtitleVersionLabels,
   type SubtitleOffer,
@@ -98,15 +101,20 @@ function ScrollBody({ children }: PropsWithChildren) {
   )
 }
 
-function SubtitleManager({ movieID }: { movieID: number }) {
+export function SubtitleManager({ movieID }: { movieID: number }) {
+  const movie = useLibraryMovie(movieID)
   const tracks = useMovieSubtitles(movieID, true)
   const search = useSubtitleSearch(movieID, true)
   const remove = useDeleteSubtitle(movieID)
   const save = useSaveSubtitle(movieID)
+  const upload = useUploadSubtitleTo115(movieID)
   const [previewing, setPreviewing] = useState<SubtitleOffer | null>(null)
   const preview = usePreviewSubtitle(movieID, previewing)
   const [deleteTarget, setDeleteTarget] = useState<SubtitleTrack | null>(null)
   const downloaded = new Set((tracks.data ?? []).map(track => track.source_url).filter(Boolean))
+  const is115Source =
+    movie.data?.source === '115' || Boolean(movie.data?.file_sources?.includes('115'))
+  const busy = save.isPending || upload.isPending
 
   const togglePreview = (offer: SubtitleOffer) => {
     setPreviewing(previewing?.url === offer.url ? null : offer)
@@ -178,8 +186,13 @@ function SubtitleManager({ movieID }: { movieID: number }) {
                   </Button>
                   <Button
                     size="sm"
-                    disabled={save.isPending || tracks.isPending || tracks.isError || downloaded.has(offer.url)}
-                    onClick={() => save.mutate(offer)}
+                    disabled={
+                      busy || tracks.isPending || tracks.isError || downloaded.has(offer.url)
+                    }
+                    onClick={() => {
+                      upload.reset()
+                      save.mutate(offer)
+                    }}
                   >
                     {save.isPending && save.variables?.url === offer.url ? (
                       <Spinner />
@@ -188,9 +201,40 @@ function SubtitleManager({ movieID }: { movieID: number }) {
                     )}
                     {downloaded.has(offer.url) ? '已下载' : '下载'}
                   </Button>
+                  {is115Source ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        save.reset()
+                        upload.mutate(offer, {
+                          onSuccess: result => {
+                            toast.success(
+                              result.created_folder
+                                ? `已创建同名文件夹并移动视频，字幕「${result.file_name}」已上传至 115`
+                                : result.moved_video
+                                  ? `已移入同名文件夹，字幕「${result.file_name}」已上传至 115`
+                                  : `字幕「${result.file_name}」已上传至 115`
+                            )
+                          }
+                        })
+                      }}
+                    >
+                      {upload.isPending && upload.variables?.url === offer.url ? (
+                        <Spinner />
+                      ) : (
+                        <UploadIcon />
+                      )}
+                      上传
+                    </Button>
+                  ) : null}
                 </div>
                 {save.isError && save.variables?.url === offer.url ? (
                   <InlineError>{describeApiError(save.error)}</InlineError>
+                ) : null}
+                {upload.isError && upload.variables?.url === offer.url ? (
+                  <InlineError>{describeApiError(upload.error)}</InlineError>
                 ) : null}
                 {previewing?.url === offer.url ? (
                   preview.isPending ? (

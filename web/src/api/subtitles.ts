@@ -26,6 +26,13 @@ export type SubtitleOffer = {
   version: string
 }
 
+export type SubtitleUpload115Result = {
+  track: SubtitleTrack
+  file_name: string
+  created_folder: boolean
+  moved_video: boolean
+}
+
 export type SubtitleCue = { start: number; text: string }
 
 export type SubtitlePreview = {
@@ -110,6 +117,20 @@ export function useSaveSubtitle(movieID: number) {
         refreshCardBadges(queryClient)
       ]),
     meta: { errorTitle: '下载字幕失败' }
+  })
+}
+
+export function useUploadSubtitleTo115(movieID: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (offer: SubtitleOffer) =>
+      apiPost<SubtitleUpload115Result>(`${base(movieID)}/upload-115`, offer),
+    onSuccess: () =>
+      Promise.all([
+        refreshQueries(queryClient, subtitleKeys.tracks(movieID), libraryKeys.detail(movieID)),
+        refreshCardBadges(queryClient)
+      ]),
+    meta: { errorTitle: '上传字幕到 115 失败' }
   })
 }
 
