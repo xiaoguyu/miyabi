@@ -1,4 +1,4 @@
-import { useQueryClient, type UseQueryResult } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { HlsJsVideo } from '@videojs/react/media/hlsjs-video'
 import { I18nProvider } from '@videojs/react/i18n'
 import { usePlayer, Video, VideoPlayer } from '@videojs/react/video'
@@ -20,6 +20,7 @@ import { movieLabels } from '@/api/metadata'
 import { usePlayQualities } from '@/api/play'
 import type { Playback, PlaybackResume } from '@/api/play'
 import {
+  subtitleCuesQuery,
   subtitleKeys,
   useMovieSubtitles,
   useOfferSubtitleCues,
@@ -49,7 +50,7 @@ import {
   subtitleOffsetOptions,
   trackLabels,
   trackSelectionKey,
-  type OnlineSubtitleTrack
+  type ActiveSubtitleTrack
 } from '@/features/library/player-subtitles'
 import {
   externalPlayerName,
@@ -119,9 +120,11 @@ export function LibraryPlayerBody({
   const uploadSubtitle = useUploadSubtitleTo115(movieId)
   const savedSettings = playback.data?.resume?.settings
   const [manualSubtitleKey, setManualSubtitleKey] = useState<string | null>(null)
-  // Kept mounted even when toggled off via the captions button, so one click
-  // restores the temporary online subtitle instead of unloading it.
-  const [activeOffer, setActiveOffer] = useState<SubtitleOffer | null>(null)
+  // Remember the last mounted track (saved or online) so toggling off via the
+  // captions button keeps that single track mounted for one-click restore.
+  const [mountedTarget, setMountedTarget] = useState<
+    { kind: 'track'; trackID: number } | { kind: 'offer'; offer: SubtitleOffer } | null
+  >(null)
   const [offsetChoice, setOffsetChoice] = useState<number | null>(null)
   const subtitleOffset = offsetChoice ?? savedSettings?.subtitle_offset ?? 0
   const subtitleTracks = useMemo(() => subtitles.data ?? [], [subtitles.data])
@@ -133,32 +136,72 @@ export function LibraryPlayerBody({
     () => (subtitleSearch.data ?? []).filter(offer => !downloadedUrls.has(offer.url)),
     [subtitleSearch.data, downloadedUrls]
   )
-  const savedSubtitleKey = useMemo(() => {
-    if (subtitleTracks.length === 0) return SUBTITLES_OFF
+  const defaultLocalTrack = useMemo(() => {
+    if (subtitleTracks.length === 0) return null
     const saved = savedSettings?.subtitle
-    if (saved === SUBTITLES_OFF) return SUBTITLES_OFF
-    const target = subtitleTracks.find(track => String(track.id) === saved) ?? subtitleTracks[0]
-    return target ? trackSelectionKey(target.id) : SUBTITLES_OFF
+    return subtitleTracks.find(track => String(track.id) === saved) ?? subtitleTracks[0] ?? null
   }, [subtitleTracks, savedSettings?.subtitle])
+  const savedSubtitleKey = useMemo(() => {
+    if (!defaultLocalTrack) return SUBTITLES_OFF
+    if (savedSettings?.subtitle === SUBTITLES_OFF) return SUBTITLES_OFF
+    return trackSelectionKey(defaultLocalTrack.id)
+  }, [defaultLocalTrack, savedSettings?.subtitle])
   const effectiveSubtitleKey = manualSubtitleKey ?? savedSubtitleKey
-  const selectedOffer = useMemo(() => {
-    if (!effectiveSubtitleKey.startsWith('offer:')) return null
-    const url = effectiveSubtitleKey.slice('offer:'.length)
-    if (activeOffer?.url === url) return activeOffer
-    return (
-      onlineOffers.find(offer => offer.url === url) ??
-      subtitleSearch.data?.find(offer => offer.url === url) ??
-      null
-    )
-  }, [effectiveSubtitleKey, activeOffer, onlineOffers, subtitleSearch.data])
+  const subtitleVisible = effectiveSubtitleKey !== SUBTITLES_OFF
+
+  const effectiveTarget = useMemo<
+    { kind: 'track'; trackID: number } | { kind: 'offer'; offer: SubtitleOffer } | null
+  >(() => {
+    if (mountedTarget) {
+      if (mountedTarget.kind === 'track') {
+        if (subtitleTracks.some(track => track.id === mountedTarget.trackID)) {
+          return mountedTarget
+        }
+      } else {
+        return mountedTarget
+      }
+    }
+    return defaultLocalTrack ? { kind: 'track', trackID: defaultLocalTrack.id } : null
+  }, [mountedTarget, subtitleTracks, defaultLocalTrack])
+
+  const activeLocalTrack = useMemo(() => {
+    if (effectiveTarget?.kind !== 'track') return null
+    return subtitleTracks.find(track => track.id === effectiveTarget.trackID) ?? null
+  }, [effectiveTarget, subtitleTracks])
+  const activeOffer = effectiveTarget?.kind === 'offer' ? effectiveTarget.offer : null
+  const selectedOffer =
+    effectiveSubtitleKey.startsWith('offer:') &&
+    activeOffer?.url === effectiveSubtitleKey.slice('offer:'.length)
+      ? activeOffer
+      : null
+  const selectedLocalTrack =
+    effectiveSubtitleKey.startsWith('track:') &&
+    activeLocalTrack &&
+    String(activeLocalTrack.id) === effectiveSubtitleKey.slice('track:'.length)
+      ? activeLocalTrack
+      : null
+
+  const localTrackCues = useQuery({
+    ...subtitleCuesQuery(movieId, activeLocalTrack?.id ?? 0),
+    enabled: activeLocalTrack !== null
+  })
   const offerCues = useOfferSubtitleCues(movieId, activeOffer)
+
   useEffect(() => {
-    if (!offerCues.isError || !selectedOffer || activeOffer?.url !== selectedOffer.url) return
+    if (!localTrackCues.isError || !selectedLocalTrack) return
+    toast.error('字幕加载失败', {
+      id: `local-subtitle-error-${movieId}-${selectedLocalTrack.id}`,
+      description: describeApiError(localTrackCues.error)
+    })
+  }, [movieId, localTrackCues.isError, localTrackCues.error, selectedLocalTrack])
+
+  useEffect(() => {
+    if (!offerCues.isError || !selectedOffer) return
     toast.error('在线字幕加载失败', {
       id: `online-subtitle-error-${movieId}-${selectedOffer.url}`,
       description: describeApiError(offerCues.error)
     })
-  }, [movieId, offerCues.isError, offerCues.error, selectedOffer, activeOffer])
+  }, [movieId, offerCues.isError, offerCues.error, selectedOffer])
 
   const localSubtitleOptions = useMemo(() => {
     const labels = trackLabels(subtitleTracks)
@@ -177,17 +220,34 @@ export function LibraryPlayerBody({
     }))
   }, [onlineOffers])
 
-  const onlineTrack = useMemo<OnlineSubtitleTrack | null>(() => {
-    if (!activeOffer || !offerCues.data) return null
-    const key = offerSelectionKey(activeOffer.url)
-    const option = onlineSubtitleOptions.find(item => item.value === key)
+  const activeTrackKey = activeLocalTrack
+    ? trackSelectionKey(activeLocalTrack.id)
+    : activeOffer
+      ? offerSelectionKey(activeOffer.url)
+      : null
+  const activeTrackLabel = activeLocalTrack
+    ? (localSubtitleOptions.find(item => item.value === activeTrackKey)?.label ??
+      activeLocalTrack.name)
+    : activeOffer
+      ? (onlineSubtitleOptions.find(item => item.value === activeTrackKey)?.label ??
+        activeOffer.name)
+      : ''
+  const activeTrackLanguage = activeLocalTrack?.language ?? activeOffer?.language ?? ''
+  const activeTrackCues = activeLocalTrack
+    ? localTrackCues.data
+    : activeOffer
+      ? offerCues.data
+      : undefined
+
+  const activeSubtitleTrack = useMemo<ActiveSubtitleTrack | null>(() => {
+    if (!activeTrackKey || !activeTrackCues) return null
     return {
-      key,
-      label: option?.label ?? activeOffer.name,
-      language: activeOffer.language,
-      cues: offerCues.data
+      key: activeTrackKey,
+      label: activeTrackLabel,
+      language: activeTrackLanguage,
+      cues: activeTrackCues
     }
-  }, [activeOffer, offerCues.data, onlineSubtitleOptions])
+  }, [activeTrackKey, activeTrackLabel, activeTrackLanguage, activeTrackCues])
 
   // Only persist explicit saved-track picks or disabling a saved track;
   // toggling a temporary online subtitle does not overwrite saved preferences.
@@ -207,7 +267,7 @@ export function LibraryPlayerBody({
   const subtitleActionBusy = saveSubtitle.isPending || uploadSubtitle.isPending
 
   const subtitleMenu = useMemo<SubtitleMenuConfig>(() => {
-    const promoteSavedTrack = (savedTrack: SubtitleTrack) => {
+    const promoteSavedTrack = (sourceOfferURL: string, savedTrack: SubtitleTrack) => {
       if (offerCues.data) {
         queryClient.setQueryData(subtitleKeys.cues(movieId, savedTrack.id), offerCues.data)
       }
@@ -218,8 +278,14 @@ export function LibraryPlayerBody({
           ? list.map(item => (item.id === savedTrack.id ? savedTrack : item))
           : [...list, savedTrack]
       })
-      setActiveOffer(null)
-      setManualSubtitleKey(trackSelectionKey(savedTrack.id))
+      setMountedTarget(previous =>
+        previous?.kind === 'offer' && previous.offer.url === sourceOfferURL
+          ? { kind: 'track', trackID: savedTrack.id }
+          : previous
+      )
+      setManualSubtitleKey(previous =>
+        previous === offerSelectionKey(sourceOfferURL) ? trackSelectionKey(savedTrack.id) : previous
+      )
     }
 
     const handleSubtitleValueChange = (value: string) => {
@@ -233,14 +299,29 @@ export function LibraryPlayerBody({
           if (activeOffer?.url === offer.url && offerCues.isError) {
             void offerCues.refetch()
           } else {
-            setActiveOffer(offer)
+            setMountedTarget(previous =>
+              previous?.kind === 'offer' && previous.offer.url === offer.url
+                ? previous
+                : { kind: 'offer', offer }
+            )
           }
         }
         setManualSubtitleKey(value)
         return
       }
       if (value.startsWith('track:')) {
-        setActiveOffer(null)
+        const trackID = Number(value.slice('track:'.length))
+        if (Number.isFinite(trackID)) {
+          if (activeLocalTrack?.id === trackID && localTrackCues.isError) {
+            void localTrackCues.refetch()
+          } else {
+            setMountedTarget(previous =>
+              previous?.kind === 'track' && previous.trackID === trackID
+                ? previous
+                : { kind: 'track', trackID }
+            )
+          }
+        }
       }
       setManualSubtitleKey(value)
     }
@@ -258,18 +339,18 @@ export function LibraryPlayerBody({
     const selectedOptionLabel =
       localSubtitleOptions.find(opt => opt.value === effectiveSubtitleKey)?.label ??
       onlineSubtitleOptions.find(opt => opt.value === effectiveSubtitleKey)?.label
-    const selectedOfferFetching =
-      selectedOffer !== null && activeOffer?.url === selectedOffer.url && offerCues.isPending
-    const selectedOfferFailed =
-      selectedOffer !== null && activeOffer?.url === selectedOffer.url && offerCues.isError
-    const selectedOfferReady =
-      selectedOffer !== null && activeOffer?.url === selectedOffer.url && Boolean(offerCues.data)
+    const selectedFetching =
+      (selectedOffer !== null && offerCues.isPending) ||
+      (selectedLocalTrack !== null && localTrackCues.isPending)
+    const selectedOfferFailed = selectedOffer !== null && offerCues.isError
+    const selectedLocalFailed = selectedLocalTrack !== null && localTrackCues.isError
+    const selectedOfferReady = selectedOffer !== null && Boolean(offerCues.data)
     const valueLabel =
       effectiveSubtitleKey === SUBTITLES_OFF
         ? '关闭'
-        : selectedOfferFetching
+        : selectedFetching
           ? '加载中…'
-          : selectedOfferFailed
+          : selectedOfferFailed || selectedLocalFailed
             ? '加载失败'
             : (selectedOptionLabel ?? '关闭')
 
@@ -281,16 +362,24 @@ export function LibraryPlayerBody({
         keepOpen: true,
         onClick: () => void offerCues.refetch()
       })
+    } else if (selectedLocalFailed) {
+      actions.push({
+        id: 'retry-local',
+        label: '重新加载当前字幕',
+        keepOpen: true,
+        onClick: () => void localTrackCues.refetch()
+      })
     } else if (selectedOfferReady && selectedOffer && !downloadedUrls.has(selectedOffer.url)) {
+      const targetOffer = selectedOffer
       actions.push({
         id: 'save-local',
         label: saveSubtitle.isPending ? '正在保存到本地…' : '保存当前字幕到本地',
         disabled: subtitleActionBusy,
         keepOpen: true,
         onClick: () => {
-          saveSubtitle.mutate(selectedOffer, {
+          saveSubtitle.mutate(targetOffer, {
             onSuccess: track => {
-              promoteSavedTrack(track)
+              promoteSavedTrack(targetOffer.url, track)
               toast.success(`已保存字幕「${track.name}」`)
             }
           })
@@ -303,9 +392,9 @@ export function LibraryPlayerBody({
           disabled: subtitleActionBusy,
           keepOpen: true,
           onClick: () => {
-            uploadSubtitle.mutate(selectedOffer, {
+            uploadSubtitle.mutate(targetOffer, {
               onSuccess: result => {
-                promoteSavedTrack(result.track)
+                promoteSavedTrack(targetOffer.url, result.track)
                 toast.success(
                   result.created_folder
                     ? `已创建同名文件夹并移动视频，字幕「${result.file_name}」已上传至 115`
@@ -343,8 +432,11 @@ export function LibraryPlayerBody({
     localSubtitleOptions,
     effectiveSubtitleKey,
     selectedOffer,
+    selectedLocalTrack,
     activeOffer,
+    activeLocalTrack,
     offerCues,
+    localTrackCues,
     downloadedUrls,
     saveSubtitle,
     uploadSubtitle,
@@ -464,7 +556,7 @@ export function LibraryPlayerBody({
                 }}
                 subtitleMenu={subtitleMenu}
                 subtitleOffsetMenu={
-                  subtitleTracks.length > 0 || onlineTrack !== null
+                  effectiveTarget !== null
                     ? {
                         options: subtitleOffsetOptions,
                         value: String(subtitleOffset),
@@ -487,15 +579,19 @@ export function LibraryPlayerBody({
                   <Video src={source.src} playsInline autoPlay />
                 )}
               </VideoSkin>
-              {subtitleTracks.length > 0 || onlineTrack !== null ? (
+              {activeSubtitleTrack !== null ? (
                 <PlayerSubtitles
-                  movieID={movieId}
                   sourceKey={qualityValue}
-                  tracks={subtitleTracks}
-                  onlineTrack={onlineTrack}
+                  track={activeSubtitleTrack}
+                  visible={subtitleVisible}
                   offset={subtitleOffset}
-                  selectedKey={effectiveSubtitleKey}
-                  onSelectedKeyChange={setManualSubtitleKey}
+                  onVisibleChange={nextVisible => {
+                    if (!nextVisible) {
+                      setManualSubtitleKey(SUBTITLES_OFF)
+                      return
+                    }
+                    setManualSubtitleKey(activeSubtitleTrack.key)
+                  }}
                 />
               ) : null}
               <PlaybackSync
