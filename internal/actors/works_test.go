@@ -82,9 +82,9 @@ func TestWorksSyncsFallbackProviderAndMergesLibraryFirst(t *testing.T) {
 		}
 		return parsed
 	}
-	db.Movie.Create().SetCode("LIB-001").SetTitle("Library Only").
+	libOne := db.Movie.Create().SetCode("LIB-001").SetTitle("Library Only").
 		SetReleaseDate(release("2026-03-01")).AddActors(actor).SaveX(ctx)
-	db.Movie.Create().SetCode("TST-002").SetTitle("Library Two").SetCover("https://img.example/lib2.jpg").
+	libTwo := db.Movie.Create().SetCode("TST-002").SetTitle("Library Two").SetCover("https://img.example/lib2.jpg").
 		SetReleaseDate(release("2026-02-01")).AddActors(actor).SaveX(ctx)
 
 	failing := &fakeWorksProvider{name: "avactress", err: errors.New("403")}
@@ -119,6 +119,10 @@ func TestWorksSyncsFallbackProviderAndMergesLibraryFirst(t *testing.T) {
 	}
 	if !page.Works[0].InLibrary || !page.Works[1].InLibrary || page.Works[2].InLibrary || page.Works[3].InLibrary {
 		t.Fatalf("in-library flags = %+v", page.Works)
+	}
+	if page.Works[0].LibraryID != libOne.ID || page.Works[1].LibraryID != libTwo.ID || page.Works[2].LibraryID != 0 || page.Works[3].LibraryID != 0 {
+		t.Fatalf("library ids = [%d, %d, %d, %d], want [%d, %d, 0, 0]",
+			page.Works[0].LibraryID, page.Works[1].LibraryID, page.Works[2].LibraryID, page.Works[3].LibraryID, libOne.ID, libTwo.ID)
 	}
 
 	persisted, err := db.ActorFilm.Query().Where(actorfilm.HasActorWith(actorprofile.IDEQ(pid))).
@@ -224,7 +228,7 @@ func TestWorksFiltersByLibraryMembership(t *testing.T) {
 	db := openDB(t)
 	actorID, pid := testWorksProfile(t, db)
 	actor := db.Actor.GetX(ctx, actorID)
-	db.Movie.Create().SetCode("TST-010").SetTitle("Library Ten").AddActors(actor).SaveX(ctx)
+	libTen := db.Movie.Create().SetCode("TST-010").SetTitle("Library Ten").AddActors(actor).SaveX(ctx)
 
 	provider := &fakeWorksProvider{name: "avactress", works: []Work{
 		{Code: "TST-001", Title: "One"},
@@ -239,14 +243,14 @@ func TestWorksFiltersByLibraryMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inLibrary.Total != 1 || inLibrary.InLibraryTotal != 1 || inLibrary.NotInLibraryTotal != 2 || len(inLibrary.Works) != 1 || inLibrary.Works[0].Code != "TST-010" || !inLibrary.Works[0].InLibrary {
+	if inLibrary.Total != 1 || inLibrary.InLibraryTotal != 1 || inLibrary.NotInLibraryTotal != 2 || len(inLibrary.Works) != 1 || inLibrary.Works[0].Code != "TST-010" || !inLibrary.Works[0].InLibrary || inLibrary.Works[0].LibraryID != libTen.ID {
 		t.Fatalf("in-library works = %+v", inLibrary)
 	}
 	notInLibrary, err := svc.WorksFiltered(ctx, pid, 1, 8, WorksFilterNotInLibrary)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if notInLibrary.Total != 2 || notInLibrary.InLibraryTotal != 1 || notInLibrary.NotInLibraryTotal != 2 || len(notInLibrary.Works) != 2 || notInLibrary.Works[0].Code != "TST-001" || notInLibrary.Works[1].Code != "TST-002" {
+	if notInLibrary.Total != 2 || notInLibrary.InLibraryTotal != 1 || notInLibrary.NotInLibraryTotal != 2 || len(notInLibrary.Works) != 2 || notInLibrary.Works[0].Code != "TST-001" || notInLibrary.Works[1].Code != "TST-002" || notInLibrary.Works[0].LibraryID != 0 || notInLibrary.Works[1].LibraryID != 0 {
 		t.Fatalf("not-in-library works = %+v", notInLibrary)
 	}
 	all, err := svc.Works(ctx, pid, 1, 8)

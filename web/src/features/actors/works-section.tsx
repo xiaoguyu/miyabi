@@ -18,8 +18,10 @@ import {
 } from '@/components/movie'
 import { MovieAdmissionBadge } from '@/components/movie/movie-badges'
 import { Badge } from '@/components/ui/badge'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useListPagination } from '@/hooks/use-list-pagination'
+import { LibraryMovieActions } from '@/features/library/movie-actions'
 import { MovieDetailTrigger } from '@/features/movie-detail/detail-trigger'
 
 const WORK_FILTERS: Array<{
@@ -135,9 +137,10 @@ export function ActorWorksSection({
 
 function ActorWorkCard({ work }: { work: ActorWork }) {
   const title = work.title || work.code
-  return (
+  const libraryId = work.in_library ? work.library_id : undefined
+  const card = (
     <MovieDetailTrigger
-      movie={{ code: work.code }}
+      movie={{ libraryId, code: work.code }}
       className="block h-full min-w-0 rounded-2xl outline-ring"
     >
       <MovieCard
@@ -146,5 +149,46 @@ function ActorWorkCard({ work }: { work: ActorWork }) {
         coverOverlay={<MovieCoverCaption title={title} subtitle={work.release_date} />}
       />
     </MovieDetailTrigger>
+  )
+
+  if (!libraryId) {
+    return card
+  }
+
+  return (
+    <LibraryWorkContextMenu movie={{ id: libraryId, code: work.code }}>
+      {card}
+    </LibraryWorkContextMenu>
+  )
+}
+
+function LibraryWorkContextMenu({
+  movie,
+  children
+}: {
+  movie: { id: number; code: string }
+  children: React.ReactNode
+}) {
+  const [menu, setMenu] = useState<'open' | 'closed' | null>(null)
+
+  return (
+    <ContextMenu
+      onOpenChange={open => {
+        if (open) setMenu('open')
+      }}
+      onOpenChangeComplete={open => {
+        if (!open) setMenu('closed')
+      }}
+    >
+      <ContextMenuTrigger className="block h-full min-w-0">{children}</ContextMenuTrigger>
+      {menu && (
+        <LibraryMovieActions
+          key={movie.id}
+          movie={movie}
+          menuOpen={menu === 'open'}
+          onIdle={() => setMenu(null)}
+        />
+      )}
+    </ContextMenu>
   )
 }

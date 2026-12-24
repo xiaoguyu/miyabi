@@ -19,6 +19,7 @@ type WorksState = {
       release_date?: string
       source_url?: string
       in_library?: boolean
+      library_id?: number
     }>
   }
   isPending: boolean
@@ -74,7 +75,8 @@ test('renders one page of works as in-app movie cards with the total count', () 
         cover: `/api/image?t=cover${index}`,
         release_date: '2026-01-01',
         source_url: `https://avactress.net/work/videoa/test${index}/`,
-        in_library: index === 0
+        in_library: index === 0,
+        library_id: index === 0 ? 42 : undefined
       }))
     },
     isPending: false,
@@ -89,6 +91,7 @@ test('renders one page of works as in-app movie cards with the total count', () 
   expect(html).toContain('Title 1')
   expect(html).toContain('2026-01-01')
   expect(html).toContain('已入库')
+  expect((html.match(/data-slot="context-menu-trigger"/g) ?? []).length).toBe(1)
   expect((html.match(/role="button"/g) ?? []).length).toBe(8)
   expect(html).not.toContain('avactress.net')
   expect(html).not.toContain('target="_blank"')
@@ -176,6 +179,7 @@ test('renders work filter tabs with library counts and sends the filter to the q
   expect(all).toMatch(/未入库<span[^>]*>7<\/span>/)
   expect(all).toContain('共 1 部')
   expect(all).toContain('Library Work')
+  expect(all).not.toContain('data-slot="context-menu-trigger"')
   expect(state.calls.at(-1)).toEqual({ actorKey: '7', page: 1, filter: 'all' })
 
   state.current = worksState('Library Work')
