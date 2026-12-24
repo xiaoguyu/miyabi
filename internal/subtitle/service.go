@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/ppxb/miyabi/internal/atomicfile"
 	"github.com/ppxb/miyabi/internal/domain"
 	subtitlemeta "github.com/ppxb/miyabi/internal/domain/subtitle"
+	"github.com/ppxb/miyabi/internal/drive"
 	"github.com/ppxb/miyabi/internal/ent"
 	"github.com/ppxb/miyabi/internal/ent/file"
 	"github.com/ppxb/miyabi/internal/ent/movie"
@@ -30,6 +32,11 @@ type MediaNotifier interface {
 	NotifyUpdated(ctx context.Context, localPath string) error
 }
 
+// Pan115Uploader uploads a subtitle beside a 115 movie video.
+type Pan115Uploader interface {
+	Upload115Subtitle(ctx context.Context, movieID int, fileName func(videoName string) string, body []byte) (drive.Pan115SubtitleUpload, error)
+}
+
 // Service manages the subtitles a user picks for a movie. Downloads live under
 // the application data directory; a movie exported as a single .strm also gets
 // a copy beside it so media servers attach the track.
@@ -39,6 +46,7 @@ type Service struct {
 	dir       string
 	exportDir func() string
 	notifier  MediaNotifier
+	pan115    Pan115Uploader
 	// Each active movie has a completion signal. Only the map needs a shared lock.
 	filesMu sync.Mutex
 	files   map[int]chan struct{}
@@ -46,6 +54,11 @@ type Service struct {
 
 func NewService(db *ent.Client, finder *Finder, dir string, exportDir func() string, notifier MediaNotifier) *Service {
 	return &Service{db: db, finder: finder, dir: dir, exportDir: exportDir, notifier: notifier, files: make(map[int]chan struct{})}
+}
+
+// SetPan115Uploader enables uploading subtitles directly to a 115 drive source.
+func (s *Service) SetPan115Uploader(uploader Pan115Uploader) {
+	s.pan115 = uploader
 }
 
 func (s *Service) lockFiles(ctx context.Context, movieID int) error {
@@ -101,6 +114,14 @@ type Offer struct {
 	Format   string `json:"format"`
 	Language string `json:"language"`
 	Version  string `json:"version"`
+}
+
+// UploadResult describes a subtitle uploaded to 115 and persisted locally.
+type UploadResult struct {
+	Track         Track  `json:"track"`
+	FileName      string `json:"file_name"`
+	CreatedFolder bool   `json:"created_folder"`
+	MovedVideo    bool   `json:"moved_video"`
 }
 
 func (s *Service) List(ctx context.Context, movieID int) ([]Track, error) {
@@ -188,6 +209,55 @@ func (s *Service) Save(ctx context.Context, movieID int, offer Offer) (Track, er
 		return Track{}, err
 	}
 	kind := subtitlemeta.Kind{Language: language, Version: versionOf(offer.Version), Format: offer.Format}
+	return s.saveDownloaded(ctx, movieID, offer, body, kind, false)
+}
+
+// UploadTo115 downloads an online subtitle offer, uploads it to the movie's 115
+// directory (creating a video-named folder and moving the video when the folder
+// has more than 10 entries), and also persists the track locally.
+func (s *Service) UploadTo115(ctx context.Context, movieID int, offer Offer) (UploadResult, error) {
+	if s.pan115 == nil {
+		return UploadResult{}, domain.E(domain.KindInvalid, "当前环境未启用 115 字幕上传", nil)
+	}
+	if _, err := s.movieCode(ctx, movieID); err != nil {
+		return UploadResult{}, err
+	}
+	body, language, err := s.download(ctx, offer)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	kind := subtitlemeta.Kind{Language: language, Version: versionOf(offer.Version), Format: offer.Format}
+
+	if err := s.lockFiles(ctx, movieID); err != nil {
+		return UploadResult{}, err
+	}
+	var notifyDir string
+	defer func() { s.finishFiles(ctx, movieID, notifyDir) }()
+
+	code, err := s.movieCode(ctx, movieID)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	uploaded, err := s.pan115.Upload115Subtitle(ctx, movieID, func(videoName string) string {
+		return panSubtitleFileName(videoName, code, kind)
+	}, body)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	track, dir, err := s.saveLocked(ctx, movieID, code, offer, body, kind, true)
+	if err != nil {
+		return UploadResult{}, err
+	}
+	notifyDir = dir
+	return UploadResult{
+		Track:         track,
+		FileName:      uploaded.FileName,
+		CreatedFolder: uploaded.CreatedFolder,
+		MovedVideo:    uploaded.MovedVideo,
+	}, nil
+}
+
+func (s *Service) saveDownloaded(ctx context.Context, movieID int, offer Offer, body []byte, kind subtitlemeta.Kind, replaceExisting bool) (Track, error) {
 	if err := s.lockFiles(ctx, movieID); err != nil {
 		return Track{}, err
 	}
@@ -197,35 +267,72 @@ func (s *Service) Save(ctx context.Context, movieID int, offer Offer) (Track, er
 	if err != nil {
 		return Track{}, err
 	}
+	track, dir, err := s.saveLocked(ctx, movieID, code, offer, body, kind, replaceExisting)
+	notifyDir = dir
+	return track, err
+}
+
+func (s *Service) saveLocked(ctx context.Context, movieID int, code string, offer Offer, body []byte, kind subtitlemeta.Kind, replaceExisting bool) (Track, string, error) {
 	existing, err := s.db.Subtitle.Query().Where(subtitle.MovieIDEQ(movieID), subtitle.LanguageEQ(string(kind.Language)),
-		subtitle.VersionTagEQ(string(kind.Version)), subtitle.FormatEQ(kind.Format)).Select(subtitle.FieldSourceURL).First(ctx)
+		subtitle.VersionTagEQ(string(kind.Version)), subtitle.FormatEQ(kind.Format)).First(ctx)
 	if err != nil && !ent.IsNotFound(err) {
-		return Track{}, fmt.Errorf("check movie subtitles: %w", err)
-	}
-	if existing != nil {
-		if existing.SourceURL == "" {
-			return Track{}, domain.E(domain.KindConflict, "影片目录中已有相同语言、版本和格式的本地字幕", nil)
-		}
-		return Track{}, domain.E(domain.KindConflict, "已有相同语言、版本和格式的字幕，请先删除后再下载", nil)
-	}
-	target := subtitlemeta.Target{Dir: filepath.Join(s.dir, strconv.Itoa(movieID)), Stem: nfo.FileStem(code)}
-	destination := target.Path(kind)
-	if err := writeFile(destination, body); err != nil {
-		return Track{}, err
+		return Track{}, "", fmt.Errorf("check movie subtitles: %w", err)
 	}
 	provider := strings.TrimSpace(offer.Provider)
 	if provider == "" {
 		provider = "online"
+	}
+	target := subtitlemeta.Target{Dir: filepath.Join(s.dir, strconv.Itoa(movieID)), Stem: nfo.FileStem(code)}
+	destination := target.Path(kind)
+
+	if existing != nil {
+		if !replaceExisting {
+			if existing.SourceURL == "" {
+				return Track{}, "", domain.E(domain.KindConflict, "影片目录中已有相同语言、版本和格式的本地字幕", nil)
+			}
+			return Track{}, "", domain.E(domain.KindConflict, "已有相同语言、版本和格式的字幕，请先删除后再下载", nil)
+		}
+		if existing.SourceURL == "" || existing.SourceURL == offer.URL {
+			return trackOf(existing), "", nil
+		}
+		// Replace the previously downloaded track of the same kind so local
+		// playback and Emby export stay consistent with what was uploaded to 115.
+		if err := writeFile(destination, body); err != nil {
+			return Track{}, "", err
+		}
+		updated, err := s.db.Subtitle.UpdateOne(existing).
+			SetName(filepath.Base(destination)).
+			SetSource(provider).
+			SetSourceURL(offer.URL).
+			SetStoragePath(destination).
+			Save(ctx)
+		if err != nil {
+			return Track{}, "", fmt.Errorf("update subtitle: %w", err)
+		}
+		var notifyDir string
+		if dir := s.exportMovieDir(code); dir != "" {
+			if err := writeFile(exportPath(dir, code, kind), body); err != nil {
+				slog.WarnContext(ctx, "export subtitle copy", "movie_id", movieID, "error", err)
+			} else {
+				notifyDir = dir
+			}
+		}
+		return trackOf(updated), notifyDir, nil
+	}
+
+	if err := writeFile(destination, body); err != nil {
+		return Track{}, "", err
 	}
 	saved, err := s.db.Subtitle.Create().SetMovieID(movieID).SetName(filepath.Base(destination)).
 		SetLanguage(string(kind.Language)).SetFormat(kind.Format).SetVersionTag(string(kind.Version)).
 		SetSource(provider).SetSourceURL(offer.URL).SetStoragePath(destination).Save(ctx)
 	if err != nil {
 		_ = os.Remove(destination)
-		return Track{}, fmt.Errorf("record subtitle: %w", err)
+		return Track{}, "", fmt.Errorf("record subtitle: %w", err)
 	}
 	// The track is saved either way; a failed copy is restored by the next
 	// export's SyncExport rather than reported as a failed download.
+	var notifyDir string
 	if dir := s.exportMovieDir(code); dir != "" {
 		if err := writeFile(exportPath(dir, code, kind), body); err != nil {
 			slog.WarnContext(ctx, "export subtitle copy", "movie_id", movieID, "error", err)
@@ -233,7 +340,23 @@ func (s *Service) Save(ctx context.Context, movieID int, offer Offer) (Track, er
 			notifyDir = dir
 		}
 	}
-	return trackOf(saved), nil
+	return trackOf(saved), notifyDir, nil
+}
+
+func panSubtitleFileName(videoName, fallbackCode string, kind subtitlemeta.Kind) string {
+	stem := strings.TrimSpace(strings.TrimSuffix(videoName, path.Ext(videoName)))
+	if stem == "" {
+		stem = nfo.FileStem(fallbackCode)
+	}
+	parts := []string{stem}
+	if kind.Version != subtitlemeta.VersionStandard && kind.Version != "" {
+		parts = append(parts, string(kind.Version))
+	}
+	if kind.Language != "" {
+		parts = append(parts, string(kind.Language))
+	}
+	parts = append(parts, kind.Format)
+	return strings.Join(parts, ".")
 }
 
 // Cues reads a movie's track, downloaded or local, as player cues. Local files

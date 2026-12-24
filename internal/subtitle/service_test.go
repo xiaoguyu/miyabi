@@ -18,6 +18,7 @@ import (
 	"github.com/ppxb/miyabi/internal/database"
 	"github.com/ppxb/miyabi/internal/domain"
 	subtitlemeta "github.com/ppxb/miyabi/internal/domain/subtitle"
+	"github.com/ppxb/miyabi/internal/drive"
 	"github.com/ppxb/miyabi/internal/ent"
 	"github.com/ppxb/miyabi/internal/nfo"
 )
@@ -516,5 +517,90 @@ func TestSubtitleNotificationFailureIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "notify media server after subtitle change failed") || !strings.Contains(logs.String(), notifyErr.Error()) {
 		t.Fatalf("notification failure not logged: %q", logs.String())
+	}
+}
+
+type pan115UploaderFunc func(ctx context.Context, movieID int, fileName func(videoName string) string, body []byte) (drive.Pan115SubtitleUpload, error)
+
+func (f pan115UploaderFunc) Upload115Subtitle(ctx context.Context, movieID int, fileName func(videoName string) string, body []byte) (drive.Pan115SubtitleUpload, error) {
+	return f(ctx, movieID, fileName, body)
+}
+
+func TestUploadTo115SavesLocallyAndReusesExistingTrack(t *testing.T) {
+	replacedSRT := "1\n00:00:01,000 --> 00:00:02,000\n替换后的简体字幕\n"
+	f := newSubtitleFixture(t, map[string]string{
+		"/a.srt": simplifiedSRT,
+		"/b.srt": replacedSRT,
+	})
+	var uploadedName string
+	var uploadedBody string
+	f.service.SetPan115Uploader(pan115UploaderFunc(func(_ context.Context, movieID int, fileName func(videoName string) string, body []byte) (drive.Pan115SubtitleUpload, error) {
+		if movieID != f.movieID {
+			t.Fatalf("movieID = %d, want %d", movieID, f.movieID)
+		}
+		uploadedName = fileName("ABP-123-C.mp4")
+		uploadedBody = string(body)
+		return drive.Pan115SubtitleUpload{
+			FileName:      uploadedName,
+			DirectoryID:   "99",
+			CreatedFolder: true,
+			MovedVideo:    true,
+		}, nil
+	}))
+
+	offer := offerFor("/a.srt", "srt", "zh-CN")
+	first, err := f.service.UploadTo115(t.Context(), f.movieID, offer)
+	if err != nil {
+		t.Fatalf("first UploadTo115 error = %v", err)
+	}
+	if uploadedName != "ABP-123-C.zh-CN.srt" || strings.TrimPrefix(uploadedBody, "\ufeff") != simplifiedSRT {
+		t.Fatalf("uploaded = (%q, %q)", uploadedName, uploadedBody)
+	}
+	if !first.CreatedFolder || !first.MovedVideo || first.FileName != "ABP-123-C.zh-CN.srt" || first.Track.ID == 0 {
+		t.Fatalf("first result = %+v", first)
+	}
+
+	// Re-uploading the same subtitle reuses the local track without conflict.
+	second, err := f.service.UploadTo115(t.Context(), f.movieID, offer)
+	if err != nil {
+		t.Fatalf("second UploadTo115 error = %v", err)
+	}
+	if second.Track.ID != first.Track.ID {
+		t.Fatalf("second track ID = %d, want %d", second.Track.ID, first.Track.ID)
+	}
+
+	// Uploading another subtitle of the same kind replaces the local downloaded track.
+	otherOffer := offerFor("/b.srt", "srt", "zh-CN")
+	third, err := f.service.UploadTo115(t.Context(), f.movieID, otherOffer)
+	if err != nil {
+		t.Fatalf("third UploadTo115 error = %v", err)
+	}
+	if third.Track.ID != first.Track.ID || third.Track.SourceURL != otherOffer.URL {
+		t.Fatalf("third track = %+v, want id=%d url=%q", third.Track, first.Track.ID, otherOffer.URL)
+	}
+	text, err := f.service.Text(t.Context(), third.Track.ID)
+	if err != nil {
+		t.Fatalf("read replaced track error = %v", err)
+	}
+	if !strings.Contains(text.Text, "替换后的简体字幕") {
+		t.Fatalf("replaced track text = %q", text.Text)
+	}
+}
+
+func TestUploadTo115DoesNotPersistLocallyWhen115UploadFails(t *testing.T) {
+	f := newSubtitleFixture(t, map[string]string{"/a.srt": simplifiedSRT})
+	f.service.SetPan115Uploader(pan115UploaderFunc(func(context.Context, int, func(string) string, []byte) (drive.Pan115SubtitleUpload, error) {
+		return drive.Pan115SubtitleUpload{}, errors.New("115 upload error")
+	}))
+
+	if _, err := f.service.UploadTo115(t.Context(), f.movieID, offerFor("/a.srt", "srt", "zh-CN")); err == nil {
+		t.Fatal("expected error when 115 upload fails")
+	}
+	tracks, err := f.service.List(t.Context(), f.movieID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tracks) != 0 {
+		t.Fatalf("tracks = %+v, want empty after failed upload", tracks)
 	}
 }
