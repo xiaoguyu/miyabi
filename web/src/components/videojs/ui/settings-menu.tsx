@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { settingsText } from '@videojs/core/i18n/text/menu'
 import { Menu } from '@videojs/react'
 import { Text as TextPrimitive } from '@videojs/react'
@@ -15,7 +16,31 @@ export interface SettingsMenuProps extends Omit<Menu.RootProps, 'children'> {
   children?: Menu.ContentProps['children']
 }
 
+const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const
+
+function stopTouchPropagation(event: Event) {
+  event.stopPropagation()
+}
+
 export function SettingsMenu({ children, className, ...props }: SettingsMenuProps) {
+  const popupRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const popup = popupRef.current
+    if (!popup) return
+    // Native bubble listeners on the popup stop touch events before they reach
+    // ancestor player containers or document-level video gesture scripts
+    // (React's synthetic onTouch* handlers only run at the root container).
+    for (const type of TOUCH_EVENTS) {
+      popup.addEventListener(type, stopTouchPropagation, { passive: true })
+    }
+    return () => {
+      for (const type of TOUCH_EVENTS) {
+        popup.removeEventListener(type, stopTouchPropagation)
+      }
+    }
+  }, [])
+
   return (
     <Menu.Root side="top" align="center" {...props}>
       <ButtonTooltip
@@ -39,6 +64,7 @@ export function SettingsMenu({ children, className, ...props }: SettingsMenuProp
         </Menu.Trigger>
       </ButtonTooltip>
       <Menu.Popup
+        ref={popupRef}
         keepMounted
         className={cn(
           'm-0 overflow-visible border-0 text-inherit',
