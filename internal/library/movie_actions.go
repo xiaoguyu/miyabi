@@ -3,14 +3,19 @@ package library
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/ppxb/miyabi/internal/domain"
+	subtitlemeta "github.com/ppxb/miyabi/internal/domain/subtitle"
 	"github.com/ppxb/miyabi/internal/ent"
 	"github.com/ppxb/miyabi/internal/ent/file"
 	"github.com/ppxb/miyabi/internal/ent/movie"
 	"github.com/ppxb/miyabi/internal/ent/predicate"
+	"github.com/ppxb/miyabi/internal/ent/subtitle"
 	"github.com/ppxb/miyabi/internal/ent/task"
+	"github.com/ppxb/miyabi/internal/export"
 	"github.com/ppxb/miyabi/internal/library/scan"
+	"github.com/ppxb/miyabi/internal/nfo"
 	"github.com/ppxb/miyabi/internal/tasks"
 )
 
@@ -37,6 +42,83 @@ func (s *Service) RescrapeMovie(ctx context.Context, id int, code string) (domai
 		return domain.TaskInfo{}, err
 	}
 	return infos[0], nil
+}
+
+// DeleteMovie removes a movie's local index (files, movie record, cascaded
+// subtitles/watch history) and cleans up its Emby export without touching
+// source media files on cloud drives or local disks.
+func (s *Service) DeleteMovie(ctx context.Context, id int) error {
+	var (
+		code             string
+		removedSubtitles []string
+	)
+	deleteTx := func() error {
+		if s.tasks != nil {
+			if err := s.tasks.Queue().Lock(ctx); err != nil {
+				return err
+			}
+			defer s.tasks.Queue().Unlock()
+		}
+		return ent.WithTx(ctx, s.database, func(tx *ent.Tx) error {
+			record, err := tx.Movie.Query().Where(movie.IDEQ(id)).
+				Select(movie.FieldID, movie.FieldCode).Only(ctx)
+			if ent.IsNotFound(err) {
+				return domain.E(domain.KindNotFound, "影片不存在", nil)
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := scan.PlanScrapes(ctx, tx, []scan.ScrapeJob{{MovieID: id}}, scan.ConflictScrapePolicy); err != nil {
+				return err
+			}
+			tracks, err := tx.Subtitle.Query().
+				Where(subtitle.MovieIDEQ(id), subtitle.SourceURLNEQ("")).
+				Select(subtitle.FieldLanguage, subtitle.FieldVersionTag, subtitle.FieldFormat).All(ctx)
+			if err != nil {
+				return fmt.Errorf("find movie subtitles: %w", err)
+			}
+			target := subtitlemeta.Target{Stem: nfo.FileStem(record.Code)}
+			for _, track := range tracks {
+				removedSubtitles = append(removedSubtitles, target.ExportFileName(subtitlemeta.Kind{
+					Language: subtitlemeta.Language(track.Language),
+					Version:  subtitlemeta.VersionTag(track.VersionTag),
+					Format:   track.Format,
+				}))
+			}
+			if _, err := tx.File.Delete().Where(file.MovieIDEQ(id)).Exec(ctx); err != nil {
+				return fmt.Errorf("delete movie files: %w", err)
+			}
+			if err := tx.Movie.DeleteOneID(id).Exec(ctx); err != nil {
+				return fmt.Errorf("delete movie: %w", err)
+			}
+			code = record.Code
+			return nil
+		})
+	}
+	if err := deleteTx(); err != nil {
+		return err
+	}
+	if s.tasks != nil {
+		s.tasks.NotifyLibraryChanged()
+	}
+	if s.exportMgr != nil {
+		if err := s.exportMgr.WithConfig(func(cfg export.Config) error {
+			if cfg.EmbyDir == "" {
+				return nil
+			}
+			removed, err := export.RemoveMovieExport(cfg.EmbyDir, code, removedSubtitles...)
+			if err != nil {
+				return err
+			}
+			if removed && s.notifier != nil {
+				return s.notifier.NotifyUpdated(ctx, export.EmbyMovieDir(cfg.EmbyDir, code))
+			}
+			return nil
+		}); err != nil {
+			slog.WarnContext(ctx, "remove deleted movie export", "movie_id", id, "code", code, "error", err)
+		}
+	}
+	return nil
 }
 
 // rescrapeFailedBatchSize bounds one failed-movie page so a whole-library retry

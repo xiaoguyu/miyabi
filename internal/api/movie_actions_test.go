@@ -24,6 +24,11 @@ func (s *movieActionStub) RescrapeMovie(_ context.Context, id int, code string) 
 	return domain.TaskInfo{ID: 7, Type: "scan", Status: "queued", MovieID: id, Code: code, Rebuild: true}, s.err
 }
 
+func (s *movieActionStub) DeleteMovie(_ context.Context, id int) error {
+	s.id = id
+	return s.err
+}
+
 func (stub *movieActionStub) RescrapeFailed(context.Context) (int, int, int, error) {
 	return 2, 1, 3, stub.err
 }
@@ -76,6 +81,31 @@ func TestMovieActionsValidateInputAndReturnQueuedWorkflow(t *testing.T) {
 		}
 		if tc.status != http.StatusAccepted && stub.id != 0 {
 			t.Fatal("invalid request reached service")
+		}
+	}
+}
+
+func TestDeleteMovieIndexEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"42", http.StatusNoContent},
+		{"0", http.StatusBadRequest},
+		{"bad", http.StatusBadRequest},
+	} {
+		stub := &movieActionStub{}
+		router := NewRouter(Dependencies{Access: NewAccessGateService("", ""), Library: stub, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/api/library/movies/"+tc.path, nil))
+		if response.Code != tc.status {
+			t.Fatalf("%s: status=%d body=%s", tc.path, response.Code, response.Body)
+		}
+		if tc.status == http.StatusNoContent && (stub.id != 42 || response.Body.Len() != 0) {
+			t.Fatalf("unexpected delete result: id=%d body=%q", stub.id, response.Body.String())
+		}
+		if tc.status != http.StatusNoContent && stub.id != 0 {
+			t.Fatal("invalid delete reached service")
 		}
 	}
 }

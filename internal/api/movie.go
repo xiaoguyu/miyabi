@@ -26,6 +26,7 @@ type LibraryManager interface {
 	StartRebuild(context.Context) (domain.TaskInfo, error)
 	PendingCount(context.Context) (int, error)
 	RescrapeMovie(context.Context, int, string) (domain.TaskInfo, error)
+	DeleteMovie(context.Context, int) error
 	RescrapeFailed(context.Context) (created, reused, skipped int, err error)
 	FailedRescrapeCount(context.Context) (int, error)
 }
@@ -46,6 +47,18 @@ func libraryMovieScrapeHandler(library LibraryManager) gin.HandlerFunc {
 		}
 		job, err := library.RescrapeMovie(c.Request.Context(), uri.ID, input.Code)
 		accepted(c, job, err)
+	}
+}
+
+func libraryMovieDeleteHandler(library LibraryManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uri, ok := bindURI[struct {
+			ID int `uri:"id" binding:"min=1"`
+		}](c)
+		if !ok {
+			return
+		}
+		respond(c, nil, library.DeleteMovie(c.Request.Context(), uri.ID))
 	}
 }
 

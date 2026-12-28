@@ -7,9 +7,9 @@ import {
   type QueryClient
 } from '@tanstack/react-query'
 
-import { apiGet, apiPost } from '@/api/client'
+import { apiDelete, apiGet, apiPost } from '@/api/client'
 import type { DiscoverMovieDetail } from '@/api/discover'
-import { libraryKeys } from '@/api/keys'
+import { actorKeys, historyKeys, libraryKeys } from '@/api/keys'
 import { movieStateKeys } from '@/api/movie-states'
 import { refreshQueries, updateIfCurrent } from '@/api/query-refresh'
 import { useTaskStreamConnected } from '@/api/task-stream'
@@ -209,6 +209,23 @@ export function useRescrapeLibraryMovie(id: number) {
         ...taskRefreshKeys(streamConnected),
         libraryKeys.all,
         movieStateKeys.all
+      )
+    }
+  })
+}
+
+export function useDeleteLibraryMovie(id: number) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => apiDelete<void>(`/api/library/movies/${id}`),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: libraryKeys.detail(id) })
+      void refreshQueries(
+        queryClient,
+        libraryKeys.all,
+        movieStateKeys.all,
+        actorKeys.details,
+        historyKeys.all
       )
     }
   })

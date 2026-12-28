@@ -512,3 +512,33 @@ func TestManualCorrectionSurvivesRebuildAndStaleTaskFailure(t *testing.T) {
 		t.Fatalf("rebuild lost manual identity: %+v %v", input, err)
 	}
 }
+
+func TestDeleteMovieRemovesIndexFilesAndRejectsActiveScrape(t *testing.T) {
+	ctx := t.Context()
+	lib, record, _ := movieActionFixture(t)
+
+	if _, err := lib.RescrapeMovie(ctx, record.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := lib.DeleteMovie(ctx, record.ID); !domain.IsKind(err, domain.KindConflict) {
+		t.Fatalf("expected conflict while scraping, got %v", err)
+	}
+
+	lib.database.Task.Update().Where(task.TypeEQ(tasks.KindScrape.String())).SetStatus(task.StatusDone).ExecX(ctx)
+	before := lib.tasks.Revisions().Library
+	if err := lib.DeleteMovie(ctx, record.ID); err != nil {
+		t.Fatalf("delete movie: %v", err)
+	}
+	if lib.database.Movie.Query().CountX(ctx) != 0 {
+		t.Fatal("movie record still exists after delete")
+	}
+	if lib.database.File.Query().CountX(ctx) != 0 {
+		t.Fatal("file records still exist after delete")
+	}
+	if lib.tasks.Revisions().Library <= before {
+		t.Fatal("delete did not bump library revision")
+	}
+	if err := lib.DeleteMovie(ctx, record.ID); !domain.IsKind(err, domain.KindNotFound) {
+		t.Fatalf("expected not found for deleted movie, got %v", err)
+	}
+}

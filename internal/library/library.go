@@ -132,6 +132,7 @@ type Service struct {
 	scanner      *scan.Scanner
 	localScanner *scan.LocalScanner
 	exportMgr    *export.Manager
+	notifier     export.MediaNotifier
 	sources      func(context.Context) ([]domain.LibrarySource, error)
 	localSources func(context.Context) ([]domain.LocalScanTarget, error)
 	listingOnce  sync.Once
@@ -284,6 +285,7 @@ func (s *Service) MatchingMovies(ctx context.Context, codes []string) ([]domain.
 
 // SetMediaNotifier binds the library/Emby cycle before task workers start.
 func (s *Service) SetMediaNotifier(notifier export.MediaNotifier) {
+	s.notifier = notifier
 	s.scanner.SetMediaNotifier(notifier)
 	s.localScanner.SetMediaNotifier(notifier)
 }

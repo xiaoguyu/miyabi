@@ -1,13 +1,25 @@
-import { CaptionsIcon, InfoIcon, PencilIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
+import {
+  CaptionsIcon,
+  InfoIcon,
+  PencilIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  Trash2Icon
+} from 'lucide-react'
 import { useContext, useEffect, useId, useState } from 'react'
 import { toast } from 'sonner'
 
 import { describeApiError } from '@/api/client'
-import { useRescrapeLibraryMovie, type LibraryMovie } from '@/api/library'
+import { useDeleteLibraryMovie, useRescrapeLibraryMovie, type LibraryMovie } from '@/api/library'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { InlineError } from '@/components/error-state'
 import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldLabel } from '@/components/ui/field'
-import { ContextMenuContent, ContextMenuItem } from '@/components/ui/context-menu'
+import {
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator
+} from '@/components/ui/context-menu'
 import { Spinner } from '@/components/ui/spinner'
 import {
   Dialog,
@@ -39,10 +51,11 @@ export function LibraryMovieActions({
   onIdle: () => void
 }) {
   const openMovie = useContext(MovieDetailDialogContext)
-  const [dialog, setDialog] = useState<'correction' | 'subtitles' | null>(null)
+  const [dialog, setDialog] = useState<'correction' | 'subtitles' | 'delete' | null>(null)
   const scrape = useRescrapeLibraryMovie(movie.id)
+  const remove = useDeleteLibraryMovie(movie.id)
   const notifyScan = useNotifyScanTask()
-  const busy = scrape.isPending
+  const busy = scrape.isPending || remove.isPending
   const [launchingExternal, setLaunchingExternal] = useState(false)
 
   // Menu selection closes the popup before dialogs and mutation callbacks finish.
@@ -105,12 +118,47 @@ export function LibraryMovieActions({
           <InfoIcon />
           查看详情
         </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
+          variant="destructive"
+          disabled={busy}
+          onClick={() => {
+            remove.reset()
+            setDialog('delete')
+          }}
+        >
+          <Trash2Icon />
+          删除索引
+        </ContextMenuItem>
       </ContextMenuContent>
       {dialog === 'subtitles' ? (
         <SubtitleDialog movie={movie} onClosed={() => setDialog(null)} />
       ) : null}
       {dialog === 'correction' ? (
         <CorrectionDialog movie={movie} scrape={scrape} onClosed={() => setDialog(null)} />
+      ) : null}
+      {dialog === 'delete' ? (
+        <ConfirmDialog
+          open
+          onOpenChange={next => {
+            if (!next) setDialog(null)
+          }}
+          title="删除影片索引"
+          description={`确定删除「${movie.code}」的本地索引吗？这只会移除 Miyabi 中的影片索引、字幕和观看记录，不会删除网盘或本地磁盘上的原文件。`}
+          confirmLabel="删除索引"
+          pending={remove.isPending}
+          onConfirm={() => {
+            if (busy) return
+            remove.mutate(undefined, {
+              onSuccess: () => {
+                setDialog(null)
+                toast.success(`已删除「${movie.code}」的索引`)
+              }
+            })
+          }}
+        >
+          {remove.error ? <InlineError>{describeApiError(remove.error)}</InlineError> : null}
+        </ConfirmDialog>
       ) : null}
     </>
   )
