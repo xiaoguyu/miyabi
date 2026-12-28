@@ -8,7 +8,8 @@ export function totalPages(total: number | null | undefined, limit: number): num
   return Math.max(1, Math.ceil((total ?? 0) / Math.max(1, limit)))
 }
 
-const WINDOW = 3
+const WINDOW = 5
+const HALF_WINDOW = Math.floor(WINDOW / 2)
 // first + ellipsis + window + ellipsis + last
 const MAX_SLOTS = WINDOW + 4
 
@@ -18,7 +19,7 @@ export function getPageNumbers(page: number, pageCount: number): PageItem[] {
 
   const current = clamp(Math.floor(page), 1, total)
 
-  const start = clamp(current - 1, 1, Math.max(1, total - WINDOW + 1))
+  const start = clamp(current - HALF_WINDOW, 1, Math.max(1, total - WINDOW + 1))
   const end = Math.min(total, start + WINDOW - 1)
 
   const items: PageItem[] = []
@@ -34,4 +35,12 @@ export function getPageNumbers(page: number, pageCount: number): PageItem[] {
     items.push(total)
   }
   return items
+}
+
+export function parseJumpPage(value: string, pageCount: number): number | null {
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number.parseInt(trimmed, 10)
+  if (!Number.isFinite(parsed) || parsed < 1) return null
+  return clamp(parsed, 1, Math.max(1, Math.floor(pageCount)))
 }
