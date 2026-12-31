@@ -23,10 +23,18 @@ vi.mock('react', async importOriginal => ({
 }))
 vi.mock('@tanstack/react-query', async importOriginal => ({
   ...(await importOriginal<typeof import('@tanstack/react-query')>()),
-  useQueryClient: () => ({})
+  useQueryClient: () => ({}),
+  useQuery: () => ({})
 }))
 vi.mock('@/api/library', () => ({ useLibraryMovie: () => ({}) }))
-vi.mock('@/api/subtitles', () => ({ useMovieSubtitles: () => ({ data: [] }) }))
+vi.mock('@/api/subtitles', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/api/subtitles')>()),
+  useMovieSubtitles: () => ({ data: [] }),
+  useSubtitleSearch: () => ({ data: [] }),
+  useOfferSubtitleCues: () => ({}),
+  useSaveSubtitle: () => ({ isPending: false, mutate: vi.fn() }),
+  useUploadSubtitleTo115: () => ({ isPending: false, mutate: vi.fn() })
+}))
 vi.mock('@/api/play', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/play')>()), usePlayQualities: () => ({})
 }))

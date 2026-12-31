@@ -259,6 +259,9 @@ func (s *Service) UploadTo115(ctx context.Context, movieID int, offer Offer) (Up
 		return panSubtitleFileName(videoName, code, kind)
 	}, body)
 	if err != nil {
+		if domain.KindOf(err) == domain.KindUnexpected {
+			return UploadResult{}, domain.E(domain.KindUpstream, "上传字幕到 115 失败，请稍后重试", err)
+		}
 		return UploadResult{}, err
 	}
 	track, dir, err := s.saveLocked(ctx, movieID, code, offer, body, kind, true)

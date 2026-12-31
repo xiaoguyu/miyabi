@@ -179,10 +179,13 @@ func findChildDirectory(ctx context.Context, sess Session, parentID, name string
 			return entry.ID, nil
 		}
 	}
-	if firstPage.HasMore == nil || !*firstPage.HasMore {
+	offset := len(firstPage.Files)
+	if firstPage.NextOffset > offset {
+		offset = firstPage.NextOffset
+	}
+	if (firstPage.HasMore != nil && !*firstPage.HasMore) || (firstPage.HasMore == nil && firstPage.Total <= offset) {
 		return "", nil
 	}
-	offset := len(firstPage.Files)
 	for {
 		page, err := sess.List(ctx, parentID, offset)
 		if err != nil {

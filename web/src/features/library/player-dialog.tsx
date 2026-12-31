@@ -274,9 +274,6 @@ export function LibraryPlayerBody({
 
   const subtitleMenu = useMemo<SubtitleMenuConfig>(() => {
     const promoteSavedTrack = (sourceOfferURL: string, savedTrack: SubtitleTrack) => {
-      if (offerCues.data) {
-        queryClient.setQueryData(subtitleKeys.cues(movieId, savedTrack.id), offerCues.data)
-      }
       queryClient.setQueryData<SubtitleTrack[]>(subtitleKeys.tracks(movieId), previous => {
         const list = previous ?? []
         const exists = list.some(item => item.id === savedTrack.id)
@@ -284,6 +281,12 @@ export function LibraryPlayerBody({
           ? list.map(item => (item.id === savedTrack.id ? savedTrack : item))
           : [...list, savedTrack]
       })
+      // When an existing local-only track of the same kind is kept on disk,
+      // UploadTo115 returns it untouched; do not overwrite its cues cache or switch away.
+      if (savedTrack.source_url !== sourceOfferURL) return
+      if (offerCues.data) {
+        queryClient.setQueryData(subtitleKeys.cues(movieId, savedTrack.id), offerCues.data)
+      }
       setMountedTarget(previous =>
         previous?.kind === 'offer' && previous.offer.url === sourceOfferURL
           ? { kind: 'track', trackID: savedTrack.id }
@@ -346,8 +349,8 @@ export function LibraryPlayerBody({
       localSubtitleOptions.find(opt => opt.value === effectiveSubtitleKey)?.label ??
       onlineSubtitleOptions.find(opt => opt.value === effectiveSubtitleKey)?.label
     const selectedFetching =
-      (selectedOffer !== null && offerCues.isPending) ||
-      (selectedLocalTrack !== null && localTrackCues.isPending)
+      (selectedOffer !== null && (offerCues.isPending || offerCues.isFetching)) ||
+      (selectedLocalTrack !== null && (localTrackCues.isPending || localTrackCues.isFetching))
     const selectedOfferFailed = selectedOffer !== null && offerCues.isError
     const selectedLocalFailed = selectedLocalTrack !== null && localTrackCues.isError
     const selectedOfferReady = selectedOffer !== null && Boolean(offerCues.data)
@@ -364,14 +367,16 @@ export function LibraryPlayerBody({
     if (selectedOfferFailed) {
       actions.push({
         id: 'retry-offer',
-        label: '重新加载当前字幕',
+        label: offerCues.isFetching ? '正在重新加载…' : '重新加载当前字幕',
+        disabled: offerCues.isFetching,
         keepOpen: true,
         onClick: () => void offerCues.refetch()
       })
     } else if (selectedLocalFailed) {
       actions.push({
         id: 'retry-local',
-        label: '重新加载当前字幕',
+        label: localTrackCues.isFetching ? '正在重新加载…' : '重新加载当前字幕',
+        disabled: localTrackCues.isFetching,
         keepOpen: true,
         onClick: () => void localTrackCues.refetch()
       })

@@ -135,9 +135,14 @@ export function useUploadSubtitleTo115(movieID: number) {
   return useMutation({
     mutationFn: (offer: SubtitleOffer) =>
       apiPost<SubtitleUpload115Result>(`${base(movieID)}/upload-115`, offer),
-    onSuccess: () =>
+    onSuccess: result =>
       Promise.all([
-        refreshQueries(queryClient, subtitleKeys.tracks(movieID), libraryKeys.detail(movieID)),
+        refreshQueries(
+          queryClient,
+          subtitleKeys.tracks(movieID),
+          subtitleKeys.cues(movieID, result.track.id),
+          libraryKeys.detail(movieID)
+        ),
         refreshCardBadges(queryClient)
       ]),
     meta: { errorTitle: '上传字幕到 115 失败' }
